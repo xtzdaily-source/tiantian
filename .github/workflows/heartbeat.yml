@@ -1,0 +1,43 @@
+name: Random heartbeat
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: heartbeat-pr-3
+  cancel-in-progress: false
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comment when the deterministic random delay has elapsed
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ secrets.HEARTBEAT_PAT }}
+          script: |
+            const crypto = require('crypto');
+            const { owner, repo } = context.repo;
+            const pullNumber = 3;
+            const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: pullNumber });
+            if (pull.state !== 'open') return;
+
+            const comments = await github.paginate(github.rest.issues.listComments,
+              { owner, repo, issue_number: pullNumber, per_page: 100 });
+            const previous = comments.filter(c => c.body === 'HEARTBEAT')
+              .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id)
+              .at(-1) ?? pull;
+            const seed = previous.id + ':' + previous.created_at;
+            const hash = crypto.createHash('sha256').update(seed).digest();
+            const delayMinutes = ((hash.readUInt32BE(0) % 12) + 1) * 5;
+            if (Date.now() < Date.parse(previous.created_at) + delayMinutes * 60_000) return;
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: pullNumber, body: 'HEARTBEAT'
+            });
